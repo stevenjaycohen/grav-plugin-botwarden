@@ -92,13 +92,20 @@
         this.shadowRoot.getElementById('delivery').textContent = 'Known Agents reporting: ' + (stats.visit_reporting || 'disabled') + '. ' +
           Object.entries(stats.delivery || {}).map(([key, value]) => {
             const labels = {reports_sent:'Reports sent', reports_failed:'Report failures', reports_dropped:'Reports dropped',
-              reports_expired:'Reports expired', reports_not_queued:'Reports deduplicated or rejected', reports_retry_after:'Reports resume',
+              reports_pending:'Reports queued', reports_rejected:'Reports permanently rejected', reports_exhausted:'Reports exhausted',
+              reports_last_attempt:'Last report attempt', reports_last_failure:'Last report failure', reports_last_success:'Last report success',
+              reports_failure_streak:'Consecutive failed report attempts', reports_expired:'Reports expired', reports_not_queued:'Reports deduplicated or rejected', reports_retry_after:'Reports resume',
               visits_accepted:'Visits accepted by API', visits_failed:'Failed visit delivery attempts', visits_last_attempt:'Last visit attempt',
               visits_pending:'Visits queued', visits_queued:'Visits captured', visits_dropped:'Visits rejected', visits_expired:'Visits expired',
               visits_retry_after:'Visits resume', visits_failure_streak:'Consecutive failed batches', visits_last_success:'Last visit success'};
-            const timestamp = ['reports_retry_after','visits_last_attempt','visits_retry_after','visits_last_success'].includes(key);
+            const timestamp = ['reports_retry_after','reports_last_attempt','reports_last_failure','reports_last_success','visits_last_attempt','visits_retry_after','visits_last_success'].includes(key);
             return (labels[key] || key) + ': ' + (timestamp ? (value ? new Date(value * 1000).toLocaleString() : '—') : value);
           }).join('; ');
+        this.shadowRoot.getElementById('delivery').textContent += '; AbuseIPDB reporting: ' + (stats.report_reporting || 'disabled');
+        if (stats.report_error) this.shadowRoot.getElementById('delivery').textContent += '; last AbuseIPDB failure: ' + stats.report_error;
+        if (Object.keys(stats.report_diagnostics || {}).length) {
+          this.shadowRoot.getElementById('delivery').textContent += '; AbuseIPDB diagnostics: ' + JSON.stringify(stats.report_diagnostics);
+        }
         if (stats.visit_error) this.shadowRoot.getElementById('delivery').textContent += '; last error: ' + stats.visit_error;
         if (Object.keys(stats.visit_diagnostics || {}).length) {
           this.shadowRoot.getElementById('delivery').textContent += '; delivery diagnostics: ' + JSON.stringify(stats.visit_diagnostics);

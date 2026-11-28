@@ -51,7 +51,7 @@ final class HttpClient
                 CURLOPT_CUSTOMREQUEST => strtoupper($method),
                 CURLOPT_SSL_VERIFYPEER => true,
                 CURLOPT_SSL_VERIFYHOST => 2,
-                CURLOPT_USERAGENT => 'botWarden/1.3.1',
+                CURLOPT_USERAGENT => 'botWarden/1.3.2',
             ];
             if ($collectDiagnostics) {
                 $options[CURLOPT_HEADERFUNCTION] = static function ($handle, string $line) use (&$responseHeaders): int {
@@ -59,7 +59,7 @@ final class HttpClient
                     if (str_contains($line, ':')) {
                         [$name, $value] = explode(':', $line, 2);
                         $name = strtolower(trim($name));
-                        if (in_array($name, ['server', 'via', 'cf-ray', 'x-request-id', 'retry-after'], true)) {
+                        if (in_array($name, ['server', 'via', 'cf-ray', 'x-request-id', 'retry-after', 'x-ratelimit-reset'], true)) {
                             $responseHeaders[$name] = substr(preg_replace('/[^\x20-\x7e]/', '', trim($value)), 0, 160);
                         }
                     }

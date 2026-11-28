@@ -14,6 +14,7 @@ use Grav\Plugin\Botwarden\BotwardenDatabase;
 use Grav\Plugin\Botwarden\IpDetector;
 use Grav\Plugin\Botwarden\LegacyGuard;
 use Grav\Plugin\Botwarden\VisitReportQueue;
+use Grav\Plugin\Botwarden\AbuseReportQueue;
 use RocketTheme\Toolbox\Event\Event;
 use SQLite3;
 
@@ -624,44 +625,15 @@ class BotwardenPlugin extends Plugin
         $grav   = Grav::instance();
         $config = $grav['config']->get('plugins.botwarden');
 
-        if (empty($config['abuseipdb']['api_key'])) {
-            echo "Warden: AbuseIPDB api_key not configured, skipping report flush.\n";
-            return;
-        }
-
         $dataDir = $grav['locator']->findResource('user://data', true) . '/botwarden';
-        $db      = BotwardenDatabase::getInstance($dataDir);
-        $client  = new AbuseIpDbClient($config['abuseipdb']);
-
-        $expired = BotwardenDatabase::expireReports($db);
-        if ((int)BotwardenDatabase::getMeta($db, 'reports_retry_after') > time()) {
-            echo "Warden: AbuseIPDB reports are in backoff.\n";
-            return;
-        }
-        $deadline = microtime(true) + 20;
-        $sent = 0;
-        $failed = 0;
-        foreach (BotwardenDatabase::getPendingReports($db, 200) as $report) {
-            $remaining = (int)floor($deadline - microtime(true));
-            if ($remaining < 1) break;
-            if ($client->reportIp($report['ip'], $report['path'], 21, min(3, $remaining))) {
-                BotwardenDatabase::deleteReport($db, (int)$report['id']);
-                BotwardenDatabase::incrementMeta($db, 'reports_sent');
-                $sent++;
-            } else {
-                BotwardenDatabase::failReport($db, (int)$report['id']);
-                BotwardenDatabase::incrementMeta($db, 'reports_failed');
-                $delay = $client->lastReportStatus === 429 ? 3600 : 300;
-                BotwardenDatabase::setMeta($db, 'reports_retry_after', (string)(time() + $delay));
-                $failed++;
-                break;
-            }
-        }
-
-        echo "Warden: flushed {$sent} queued AbuseIPDB report(s), {$failed} deferred, {$expired} expired.\n";
-        if ($failed > 0) {
-            throw new \RuntimeException("AbuseIPDB report flush failed for {$failed} report(s)");
-        }
+        $client = new AbuseIpDbClient($config['abuseipdb'] ?? []);
+        $result = (new AbuseReportQueue(BotwardenDatabase::getInstance($dataDir)))->flush($client->reportIp(...));
+        foreach ($result['events'] as $event) $grav['log']->{$event['level']}($event['message']);
+        echo 'Warden: AbuseIPDB reports ' . $result['state'] . '; sent ' . $result['sent']
+            . ', failed attempts ' . $result['failed'] . ', deferred ' . $result['deferred']
+            . ', rejected ' . $result['rejected'] . ', exhausted ' . $result['exhausted']
+            . ', expired ' . $result['expired'] . ', pending ' . $result['pending']
+            . '; delivery ' . $result['delivery_state'] . '; retry after ' . $result['retry_after'] . ".\n";
     }
 
     public static function taskFlushVisits(): void

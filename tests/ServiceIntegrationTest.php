@@ -666,7 +666,7 @@ final class ServiceIntegrationTest extends TestCase
     {
         $this->db->exec("INSERT INTO report_queue (ip, path) VALUES ('8.8.8.8', '/probe'), ('1.1.1.1', '/other')");
         $started = time();
-        $this->assertFalse($this->job('botwarden-flush-reports', 'rate_limit')['success']);
+        $this->assertTrue($this->job('botwarden-flush-reports', 'rate_limit')['success']);
         $this->assertCount(1, $this->requests());
         $this->assertGreaterThanOrEqual($started + 3600, (int)$this->db->querySingle("SELECT value FROM metadata WHERE key = 'reports_retry_after'"));
         $this->assertTrue($this->job('botwarden-flush-reports', 'rate_limit')['success']);
@@ -1079,24 +1079,24 @@ final class ServiceIntegrationTest extends TestCase
         $this->assertCount(1, $this->rows('report_queue'));
     }
 
-    public function testReportRetriesBoundedAndSuccessfulReportsRemoved(): void
+    public function testReportRateLimitsPreserveRetriesAndSuccessfulReportsAreRemoved(): void
     {
         $this->db->exec("INSERT INTO report_queue (ip, path) VALUES ('198.51.100.30', '/synthetic-report')");
         for ($attempt = 1; $attempt <= 5; $attempt++) {
             $this->db->exec("DELETE FROM metadata WHERE key = 'reports_retry_after'");
             $result = $this->job('botwarden-flush-reports', 'rate_limit');
-            $this->assertFalse($result['success'], 'Deferred failed reports must be visible as a failed scheduler run');
-            $this->assertStringContainsString('0 queued', $result['output']);
+            $this->assertTrue($result['success'], 'Persisted provider failures are successful queue-management runs');
+            $this->assertStringContainsString('sent 0', $result['output']);
             $queue = $this->rows('report_queue');
-            if ($attempt < 5) $this->assertSame($attempt, $queue[0]['attempts']);
-            else $this->assertSame([], $queue);
+            $this->assertCount(1, $queue);
+            $this->assertSame(0, $queue[0]['attempts']);
         }
         $this->db->exec("DELETE FROM metadata WHERE key = 'reports_retry_after'");
         $this->db->exec("INSERT INTO report_queue (ip, path) VALUES ('198.51.100.31', '/synthetic-report')");
         $result = $this->job('botwarden-flush-reports');
         $this->assertTrue($result['success']);
         $this->assertSame([], $this->rows('report_queue'));
-        $request = $this->requests()[5];
+        $request = $this->requests()[6];
         parse_str($request['body'], $body);
         $this->assertSame('POST', $request['method']);
         $this->assertSame('198.51.100.31', $body['ip']);

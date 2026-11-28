@@ -171,10 +171,16 @@ final class BotwardenApiController extends AbstractApiController
             : (empty($config['crowdsec'][($config['crowdsec']['mode'] ?? 'cti') . '_api_key']) ? 'missing credentials' : 'configured; decisions checked on request')];
         $diagnostics = [];
         foreach (['reports_sent', 'reports_failed', 'reports_dropped', 'reports_expired', 'reports_not_queued', 'reports_retry_after',
+            'reports_rejected', 'reports_exhausted', 'reports_last_attempt', 'reports_last_failure', 'reports_last_success', 'reports_failure_streak',
             'visits_accepted', 'visits_failed', 'visits_last_attempt', 'visits_queued', 'visits_dropped', 'visits_expired',
             'visits_retry_after', 'visits_failure_streak', 'visits_last_success'] as $key) {
             $diagnostics[$key] = $db ? (int)BotwardenDatabase::getMeta($db, $key) : 0;
         }
+        $reports = $db ? new AbuseReportQueue($db) : null;
+        $diagnostics['reports_pending'] = $reports ? $reports->pending() : 0;
+        $reportState = empty($config['enable_reporting']) ? 'disabled'
+            : (trim((string)($config['abuseipdb']['api_key'] ?? '')) === '' ? 'degraded: missing API key; check Plugin settings'
+                : ($reports ? $reports->state() : 'waiting for reports'));
         $visits = $db ? new VisitReportQueue($db) : null;
         $diagnostics['visits_pending'] = $visits ? $visits->pending() : 0;
         $visitState = empty($config['dark_visitors']['report_visits']) ? 'disabled'
@@ -205,6 +211,9 @@ final class BotwardenApiController extends AbstractApiController
             }
         }
         return ['integrations' => $integrations, 'delivery' => $diagnostics, 'configuration_errors' => $errors,
+            'report_reporting' => $reportState,
+            'report_diagnostics' => $reports ? $reports->diagnostics() : [],
+            'report_error' => $db ? BotwardenDatabase::getMeta($db, 'reports_last_error') : null,
             'visit_reporting' => $visitState,
             'visit_diagnostics' => $visits ? $visits->diagnostics() : [],
             'visit_error' => $db ? BotwardenDatabase::getMeta($db, 'visits_last_error') : null];

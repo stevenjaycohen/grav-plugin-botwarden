@@ -532,37 +532,64 @@ class BotwardenDatabase
 
     public static function enqueueReport(SQLite3 $db, string $ip, string $path): void
     {
-        $stmt = $db->prepare('INSERT INTO report_queue (ip, path) SELECT :ip, :path
-            WHERE NOT EXISTS (SELECT 1 FROM report_queue WHERE ip = :ip AND path = :path)
-            AND (SELECT COUNT(*) FROM report_queue) < 10000');
-        $stmt->bindValue(':ip', $ip, SQLITE3_TEXT);
-        $stmt->bindValue(':path', substr($path, 0, 500), SQLITE3_TEXT);
-        $stmt->execute();
-        if ($db->changes() === 0) self::incrementMeta($db, 'reports_not_queued');
+        self::reportTransaction($db, function () use ($db, $ip, $path): void {
+            $stmt = $db->prepare('INSERT INTO report_queue (ip, path) SELECT :ip, :path
+                WHERE NOT EXISTS (SELECT 1 FROM report_queue WHERE ip = :ip AND path = :path)
+                AND (SELECT COUNT(*) FROM report_queue) < 10000');
+            $stmt->bindValue(':ip', $ip, SQLITE3_TEXT);
+            $stmt->bindValue(':path', substr($path, 0, 500), SQLITE3_TEXT);
+            $stmt->execute();
+            if ($db->changes() === 0) self::incrementMeta($db, 'reports_not_queued');
+        });
     }
 
-    public static function incrementMeta(SQLite3 $db, string $key): void
+    public static function incrementMeta(SQLite3 $db, string $key, int $amount = 1): void
     {
-        $stmt = $db->prepare('INSERT OR IGNORE INTO metadata (key, value) VALUES (:key, 0)');
-        $stmt->bindValue(':key', $key, SQLITE3_TEXT);
-        $stmt->execute();
-        $stmt = $db->prepare('UPDATE metadata SET value = CAST(value AS INTEGER) + 1 WHERE key = :key');
-        $stmt->bindValue(':key', $key, SQLITE3_TEXT);
-        $stmt->execute();
+        self::reportTransaction($db, function () use ($db, $key, $amount): void {
+            $stmt = $db->prepare('INSERT OR IGNORE INTO metadata (key, value) VALUES (:key, 0)');
+            $stmt->bindValue(':key', $key, SQLITE3_TEXT);
+            $stmt->execute();
+            $stmt = $db->prepare('UPDATE metadata SET value = CAST(value AS INTEGER) + :amount WHERE key = :key');
+            $stmt->bindValue(':key', $key, SQLITE3_TEXT);
+            $stmt->bindValue(':amount', $amount, SQLITE3_INTEGER);
+            $stmt->execute();
+        });
     }
 
-    public static function expireReports(SQLite3 $db): int
+    /** Savepoints compose with the flush transaction and roll back counters with queue changes. */
+    public static function reportTransaction(SQLite3 $db, callable $operation): mixed
     {
-        $stmt = $db->prepare('DELETE FROM report_queue WHERE queued_at <= :cutoff');
-        $stmt->bindValue(':cutoff', time() - 604800, SQLITE3_INTEGER);
-        $stmt->execute();
-        $expired = $db->changes();
-        // Converge oversized pre-upgrade queues as well as bounding new inserts.
-        $db->exec('DELETE FROM report_queue WHERE id NOT IN (SELECT id FROM report_queue ORDER BY id ASC LIMIT 10000)');
-        $dropped = $db->changes();
-        if ($dropped) self::setMeta($db, 'reports_dropped', (string)((int)self::getMeta($db, 'reports_dropped') + $dropped));
-        if ($expired) self::setMeta($db, 'reports_expired', (string)((int)self::getMeta($db, 'reports_expired') + $expired));
-        return $expired;
+        $db->enableExceptions(true);
+        $name = 'reports_' . bin2hex(random_bytes(8));
+        $db->exec('SAVEPOINT ' . $name);
+        try {
+            $result = $operation();
+            $db->exec('RELEASE ' . $name);
+            return $result;
+        } catch (\Throwable $error) {
+            $db->exec('ROLLBACK TO ' . $name);
+            $db->exec('RELEASE ' . $name);
+            throw $error;
+        }
+    }
+
+    public static function expireReports(SQLite3 $db, ?int $now = null, ?string $owner = null): int
+    {
+        $now ??= time();
+        return self::reportTransaction($db, function () use ($db, $now, $owner): int {
+            if ((int)self::getMeta($db, 'reports_flush_until') > $now
+                && self::getMeta($db, 'reports_flush_owner') !== $owner) return 0;
+            $stmt = $db->prepare('DELETE FROM report_queue WHERE queued_at <= :cutoff');
+            $stmt->bindValue(':cutoff', $now - 604800, SQLITE3_INTEGER);
+            $stmt->execute();
+            $expired = $db->changes();
+            // Converge oversized pre-upgrade queues to the existing capacity.
+            $db->exec('DELETE FROM report_queue WHERE id NOT IN (SELECT id FROM report_queue ORDER BY id ASC LIMIT 10000)');
+            $dropped = $db->changes();
+            if ($dropped) self::incrementMeta($db, 'reports_dropped', $dropped);
+            if ($expired) self::incrementMeta($db, 'reports_expired', $expired);
+            return $expired;
+        });
     }
 
     public static function getPendingReports(SQLite3 $db, int $limit = 100): array
@@ -584,23 +611,25 @@ class BotwardenDatabase
         $stmt->execute();
     }
 
-    /**
-     * Record a failed send: increment the attempt counter and drop the report
-     * only once it has exhausted $maxAttempts (so transient API errors are
-     * retried on a later flush instead of being lost, while a permanently
-     * failing report can't accumulate forever).
-     */
-    public static function failReport(SQLite3 $db, int $id, int $maxAttempts = 5): void
+    /** Only report-specific retryable failures consume the individual allowance. Returns true if dropped. */
+    public static function failReport(SQLite3 $db, int $id, int $maxAttempts = 5): bool
     {
-        $stmt = $db->prepare('UPDATE report_queue SET attempts = attempts + 1 WHERE id = :id');
-        $stmt->bindValue(':id', $id, SQLITE3_INTEGER);
-        $stmt->execute();
-
-        $stmt = $db->prepare('DELETE FROM report_queue WHERE id = :id AND attempts >= :max');
-        $stmt->bindValue(':id', $id, SQLITE3_INTEGER);
-        $stmt->bindValue(':max', $maxAttempts, SQLITE3_INTEGER);
-        $stmt->execute();
-        if ($db->changes() > 0) self::incrementMeta($db, 'reports_dropped');
+        return self::reportTransaction($db, function () use ($db, $id, $maxAttempts): bool {
+            $stmt = $db->prepare('UPDATE report_queue SET attempts = attempts + 1 WHERE id = :id');
+            $stmt->bindValue(':id', $id, SQLITE3_INTEGER);
+            $stmt->execute();
+            if ($db->changes() !== 1) throw new \RuntimeException('Queued report disappeared before failure persistence');
+            $stmt = $db->prepare('DELETE FROM report_queue WHERE id = :id AND attempts >= :max');
+            $stmt->bindValue(':id', $id, SQLITE3_INTEGER);
+            $stmt->bindValue(':max', $maxAttempts, SQLITE3_INTEGER);
+            $stmt->execute();
+            $dropped = $db->changes() === 1;
+            if ($dropped) {
+                self::incrementMeta($db, 'reports_dropped');
+                self::incrementMeta($db, 'reports_exhausted');
+            }
+            return $dropped;
+        });
     }
 
     // --- Metadata ---

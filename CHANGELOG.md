@@ -1,3 +1,13 @@
+# 1.3.2
+## 2026-11-28
+
+1. [](#bugfix)
+    * Separate AbuseIPDB deferred delivery health from scheduler execution health. Persisted provider failures complete queue management normally; internal, database and persistence exceptions still fail scheduler runs.
+    * Classify rate limits, temporary transport/provider failures, authentication/configuration problems and invalid reports. Honor provider retry headers with bounded fallback backoff, preserve individual retry allowances during provider-wide failures, and continue past rejected or exhausted reports.
+    * Fence overlapping report flushes and atomically persist queue mutations, counters and health without holding SQLite write transactions during HTTP requests. Preserve the existing queue, configuration, scheduler registration, capacity, retention and execution limits; no schema migration is required.
+    * Expose persistent AbuseIPDB delivery state, pending/sent/failed/dropped/expired/rejected/exhausted counts, last success/failure, safe diagnostics and retry eligibility on the dashboard. Rate-limit failure summaries and log recovery only after successful delivery.
+    * Add mocked-provider and temporary-database regressions for retry handling, delivery recovery, scheduler semantics, lease fencing, atomic rollback and diagnostic redaction; update existing service-test expectations.
+
 # 1.3.1
 ## 2026-11-14
 

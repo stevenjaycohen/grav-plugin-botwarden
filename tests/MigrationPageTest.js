@@ -158,6 +158,28 @@ test('visit delivery health exposes queued work, retry time and safe diagnostics
   assert.equal(fixture.elements.delivery.innerHTML, undefined);
 });
 
+test('AbuseIPDB delivery health displays persistent failure, distinct drop reasons and retry eligibility', async () => {
+  const fixture = dashboardFor({}, undefined, {
+    report_reporting: 'degraded: authentication',
+    report_error: 'Check API key and reporting permissions in Plugin settings.',
+    report_diagnostics: {status:401, headers:{'retry-after':'7200'}, total_ms:24},
+    delivery: {reports_pending:4, reports_failed:7, reports_rejected:2, reports_exhausted:1,
+      reports_expired:3, reports_retry_after:1700000000, reports_last_failure:1700000000},
+  });
+  await fixture.refresh();
+  const text = fixture.elements.delivery.textContent;
+  assert.match(text, /AbuseIPDB reporting: degraded: authentication/);
+  assert.match(text, /Reports queued: 4/);
+  assert.match(text, /Report failures: 7/);
+  assert.match(text, /Reports permanently rejected: 2/);
+  assert.match(text, /Reports exhausted: 1/);
+  assert.match(text, /Reports expired: 3/);
+  assert.match(text, /Plugin settings/);
+  assert.match(text, /"status":401/);
+  assert.ok(text.includes(new Date(1700000000 * 1000).toLocaleString()));
+  assert.equal(fixture.elements.delivery.innerHTML, undefined);
+});
+
 test('proxy warning displays as text and clears after configuration is corrected', async () => {
   const stats = { proxy_warning: 'Configure Trusted Proxies <script>untrusted</script>' };
   const fixture = dashboardFor({ migration_complete: true }, undefined, stats);
